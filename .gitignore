@@ -1,0 +1,20 @@
+# Maven build output
+target/
+
+# Runtime snapshots and logs
+*.ser
+*.log
+
+# IDE and editor files
+.idea/
+.vscode/
+*.iml
+*.ipr
+*.iws
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Local screenshots and temporary output
+reposcope-ui-check.png
