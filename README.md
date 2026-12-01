@@ -2,16 +2,16 @@
 
 Java Swing desktop application for managing and analysing local Git repositories.
 
-RepoScope now implements all planned functional requirements:
+RepoScope provides:
 
 - open or initialise a local Git repository
 - view working-tree/index status; stage, unstage and commit selected files
 - view history and colour-coded unified diffs
 - create, switch, rename, delete and compare local branches
 - start and resolve rebase/cherry-pick conflicts without auto-resolution
-- read-only pre-merge risk, cleanup advice and file co-change analysis
-- visual commit graph with parents, branch labels, merges and commit details
-- analytics dashboard with commit/branch counts, contributor activity, activity over time and frequently modified files
+- read-only pre-merge risk gauge, cleanup advice and co-change network analysis
+- visual commit graph with branch-coloured lanes, HEAD marker, parents, branch labels, merges and commit tooltips
+- analytics dashboard with commit/branch counts, contributor activity, monthly activity, a 12-week commit heatmap and frequently modified files
 - JDBC/Hibernate synchronisation of repository metadata and commit history
 - save and retrieve analysis reports through the database
 - save and restore workspace and analysis-session snapshots using Java serialization
@@ -30,7 +30,7 @@ Remote operations (clone, push, pull, fetch), pull requests, code review and act
 .\mvnw.cmd clean test
 ```
 
-The suite currently runs **22 JUnit tests** and generates a JaCoCo report for **76 classes**.
+The suite currently runs **23 JUnit tests** and generates a JaCoCo coverage report.
 
 Coverage is verified with:
 
@@ -53,10 +53,6 @@ Tests cover:
 - snapshot round-trips, plus clear rejection of corrupted or incompatible snapshots
 
 Coverage report: `target/site/jacoco/index.html`.
-
-Manual UI test cases are documented in `docs/manual-test-cases.md`.
-
-The version control and collaboration plan is documented in `docs/version-control-plan.md`.
 
 ## Run
 
@@ -105,8 +101,9 @@ The main window has six tabs:
 
 ### Insights tab
 
-- **Commit graph** shows commits in lanes with merge links, branch labels and commit details. Selecting a commit lists its changed files; **Cherry-pick selected commit** pre-fills the Operations workflow.
-- **Dashboard** summarises commits and branches, plots monthly and contributor activity and lists frequently modified files.
+- **Commit graph** shows commits in branch-coloured lanes with merge links, a HEAD marker, branch labels, hover tooltips and commit details. Selecting a commit lists its changed files; **Cherry-pick selected commit** pre-fills the Operations workflow.
+- **Dashboard** summarises commits and branches, plots monthly and contributor activity, renders a 12-week commit-activity heatmap and lists frequently modified files.
+- **Analysis** contains a LOW/MEDIUM/HIGH pre-merge risk gauge and a radial co-change network for the selected file.
 - **Reports** saves the current analysis text as a database report, lists saved reports and restores their full text. **Sync repository** writes current metadata and history to the configured database.
 - **Snapshots** saves/loads a `.ser` workspace snapshot (repository path and active tab) and a `.ser` analysis-session snapshot (branch choices, selected file and generated report text). Corrupted or incompatible files are rejected with a clear message and are never restored.
 
@@ -121,9 +118,10 @@ The main window has six tabs:
 7. In **Operations**, cherry-pick the feature commit, resolve the conflict with the working-copy editor, click **Mark resolved**, then **Continue**.
 8. In **Analysis**, assess merge risk, refresh cleanup advice and inspect co-changes.
 9. In **Insights → Commit graph**, select the merge/tip commit and confirm parents, branch labels and changed files are shown.
-10. In **Insights → Dashboard**, confirm commit and branch counts and the activity charts.
-11. In **Insights → Reports**, click **Use last analysis**, enter a title and save the report; reload the list and view it.
-12. In **Insights → Snapshots**, save a workspace and session snapshot, change the UI, then load both files to restore them.
+10. In **Insights → Dashboard**, confirm commit and branch counts, the activity charts and the 12-week heatmap.
+11. In **Insights → Analysis**, assess merge risk and inspect the risk gauge and co-change network.
+12. In **Insights → Reports**, click **Use last analysis**, enter a title and save the report; reload the list and view it.
+13. In **Insights → Snapshots**, save a workspace and session snapshot, change the UI, then load both files to restore them.
 
 ## Structure
 

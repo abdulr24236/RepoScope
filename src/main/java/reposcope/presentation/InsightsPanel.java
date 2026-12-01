@@ -9,6 +9,8 @@ import org.jfree.data.category.DefaultCategoryDataset;
 import reposcope.application.RepositoryListener;
 import reposcope.application.RepositoryService;
 import reposcope.domain.AnalysisSessionSnapshot;
+import reposcope.domain.Branch;
+import reposcope.domain.CoChangeResult;
 import reposcope.domain.CommitGraph;
 import reposcope.domain.FileDiff;
 import reposcope.domain.FileRelation;
@@ -17,6 +19,7 @@ import reposcope.domain.MonthlyActivity;
 import reposcope.domain.ContributorActivity;
 import reposcope.domain.Repository;
 import reposcope.domain.RepositoryAnalytics;
+import reposcope.domain.RiskReport;
 import reposcope.domain.SavedReport;
 import reposcope.domain.WorkspaceSnapshot;
 
@@ -38,6 +41,7 @@ import javax.swing.SwingUtilities;
 import javax.swing.table.DefaultTableCellRenderer;
 import javax.swing.table.DefaultTableModel;
 import javax.swing.table.TableCellRenderer;
+import java.awt.BasicStroke;
 import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Component;
@@ -45,9 +49,11 @@ import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.Font;
 import java.awt.Graphics;
+import java.awt.Graphics2D;
 import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
 import java.awt.Insets;
+import java.awt.event.MouseEvent;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.time.ZoneId;
@@ -71,8 +77,14 @@ public final class InsightsPanel extends JPanel {
 
     private final DefaultTableModel graphModel = Models.readOnly(
             "Graph", "Commit", "Message", "Author", "Date", "Branches");
-    private final JTable graphTable = new JTable(graphModel);
+    private final JTable graphTable = new JTable(graphModel) {
+        @Override
+        public String getToolTipText(MouseEvent event) {
+            return graphTooltip(event);
+        }
+    };
     private final GraphRenderer graphRenderer = new GraphRenderer();
+    private final JPanel graphLegend = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 2));
     private final JTextArea commitDetailArea = new JTextArea();
     private final JButton cherryPickButton = new JButton("Cherry-pick selected commit");
 
@@ -81,7 +93,20 @@ public final class InsightsPanel extends JPanel {
     private final JLabel activeBranchesLabel = valueLabel();
     private final JLabel inactiveBranchesLabel = valueLabel();
     private final JPanel chartContainer = new JPanel(new GridBagLayout());
+    private final CommitHeatmapPanel heatmapPanel = new CommitHeatmapPanel();
     private final DefaultTableModel frequentFilesModel = Models.readOnly("File", "Times modified");
+
+    private final DefaultComboBoxModel<String> riskBaseModel = new DefaultComboBoxModel<>();
+    private final DefaultComboBoxModel<String> riskCompareModel = new DefaultComboBoxModel<>();
+    private final DefaultComboBoxModel<String> coChangeFileModel = new DefaultComboBoxModel<>();
+    private final JComboBox<String> riskBaseCombo = new JComboBox<>(riskBaseModel);
+    private final JComboBox<String> riskCompareCombo = new JComboBox<>(riskCompareModel);
+    private final JComboBox<String> coChangeFileCombo = new JComboBox<>(coChangeFileModel);
+    private final JButton assessRiskButton = new JButton("Assess risk");
+    private final JButton analyzeCoChangeButton = new JButton("Analyze co-change");
+    private final RiskGaugePanel riskGaugePanel = new RiskGaugePanel();
+    private final CoChangeNetworkPanel coChangeNetworkPanel = new CoChangeNetworkPanel();
+    private final JTextArea riskSummaryArea = new JTextArea(4, 40);
 
     private final DefaultTableModel reportModel = Models.readOnly("ID", "Title", "Type", "Created");
     private final JTable reportTable = new JTable(reportModel);
@@ -128,6 +153,7 @@ public final class InsightsPanel extends JPanel {
         JTabbedPane tabs = new JTabbedPane();
         tabs.addTab("Commit graph", buildGraphPanel());
         tabs.addTab("Dashboard", buildDashboardPanel());
+        tabs.addTab("Analysis", buildAnalysisPanel());
         tabs.addTab("Reports", buildReportsPanel());
         tabs.addTab("Snapshots", buildSnapshotsPanel());
         UiTheme.styleTabs(tabs);
@@ -140,7 +166,7 @@ public final class InsightsPanel extends JPanel {
     }
 
     private JSplitPane buildGraphPanel() {
-        graphTable.setDefaultRenderer(Object.class, graphRenderer);
+        graphTable.getColumnModel().getColumn(0).setCellRenderer(graphRenderer);
         graphTable.getColumnModel().getColumn(5).setCellRenderer(new DefaultTableCellRenderer() {
             @Override
             protected void setValue(Object value) {
@@ -154,6 +180,10 @@ public final class InsightsPanel extends JPanel {
         graphTable.getColumnModel().getColumn(0).setPreferredWidth(90);
         graphTable.getColumnModel().getColumn(2).setPreferredWidth(300);
 
+        graphLegend.setOpaque(true);
+        graphLegend.setBackground(UiTheme.SURFACE);
+        graphLegend.setBorder(BorderFactory.createEmptyBorder(3, 6, 3, 6));
+
         JPanel detailPanel = new JPanel(new BorderLayout());
         detailPanel.setBorder(UiTheme.titledBorder("Selected commit"));
         detailPanel.add(new JScrollPane(commitDetailArea), BorderLayout.CENTER);
@@ -162,9 +192,12 @@ public final class InsightsPanel extends JPanel {
         commitDetailArea.setLineWrap(true);
         commitDetailArea.setWrapStyleWord(true);
 
+        JPanel graphCard = Models.borderedTable("Commit history graph", graphTable);
+        graphCard.add(graphLegend, BorderLayout.NORTH);
+
         JSplitPane split = new JSplitPane(
                 JSplitPane.VERTICAL_SPLIT,
-                Models.borderedTable("Commit history graph", graphTable),
+                graphCard,
                 detailPanel);
         split.setDividerLocation(0.6);
         return split;
@@ -181,12 +214,20 @@ public final class InsightsPanel extends JPanel {
         addSummaryCell(summary, c, 3, 0, "Inactive branches", inactiveBranchesLabel);
 
         chartContainer.setBorder(UiTheme.titledBorder("Activity"));
+        chartContainer.setBackground(UiTheme.SURFACE);
+
+        JScrollPane chartScroll = new JScrollPane(chartContainer);
+        chartScroll.setBorder(BorderFactory.createEmptyBorder());
+        chartScroll.setBackground(UiTheme.SURFACE);
+        chartScroll.getViewport().setBackground(UiTheme.SURFACE);
+        chartScroll.getVerticalScrollBar().setUnitIncrement(16);
+
         JTable frequentFilesTable = new JTable(frequentFilesModel);
         JSplitPane split = new JSplitPane(
                 JSplitPane.VERTICAL_SPLIT,
-                chartContainer,
+                chartScroll,
                 Models.borderedTable("Frequently modified files", frequentFilesTable));
-        split.setDividerLocation(0.65);
+        split.setDividerLocation(0.7);
 
         JPanel panel = new JPanel(new BorderLayout());
         panel.add(summary, BorderLayout.NORTH);
@@ -203,6 +244,48 @@ public final class InsightsPanel extends JPanel {
         value.setFont(value.getFont().deriveFont(Font.BOLD, 16f));
         value.setForeground(UiTheme.TEAL);
         panel.add(value, c);
+    }
+
+    private JPanel buildAnalysisPanel() {
+        riskSummaryArea.setEditable(false);
+        riskSummaryArea.setLineWrap(true);
+        riskSummaryArea.setWrapStyleWord(true);
+        coChangeFileCombo.setEditable(true);
+
+        JPanel riskControls = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 4));
+        riskControls.add(new JLabel("Base branch:"));
+        riskControls.add(riskBaseCombo);
+        riskControls.add(new JLabel("Compare branch:"));
+        riskControls.add(riskCompareCombo);
+        riskControls.add(assessRiskButton);
+
+        JScrollPane riskSummaryScroll = new JScrollPane(riskSummaryArea);
+        riskSummaryScroll.setPreferredSize(new Dimension(420, 100));
+        riskSummaryScroll.setBorder(BorderFactory.createEmptyBorder());
+
+        JPanel riskCard = new JPanel(new BorderLayout());
+        riskCard.setBorder(UiTheme.titledBorder("Pre-merge risk"));
+        riskCard.add(riskControls, BorderLayout.NORTH);
+        riskCard.add(riskGaugePanel, BorderLayout.CENTER);
+        riskCard.add(riskSummaryScroll, BorderLayout.SOUTH);
+
+        JPanel coChangeControls = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 4));
+        coChangeControls.add(new JLabel("File:"));
+        coChangeFileCombo.setPreferredSize(new Dimension(320, 26));
+        coChangeControls.add(coChangeFileCombo);
+        coChangeControls.add(analyzeCoChangeButton);
+
+        JPanel coChangeCard = new JPanel(new BorderLayout());
+        coChangeCard.setBorder(UiTheme.titledBorder("Co-change network"));
+        coChangeCard.add(coChangeControls, BorderLayout.NORTH);
+        coChangeCard.add(coChangeNetworkPanel, BorderLayout.CENTER);
+
+        JSplitPane split = new JSplitPane(JSplitPane.VERTICAL_SPLIT, riskCard, coChangeCard);
+        split.setDividerLocation(0.52);
+
+        JPanel panel = new JPanel(new BorderLayout());
+        panel.add(split, BorderLayout.CENTER);
+        return panel;
     }
 
     private JPanel buildReportsPanel() {
@@ -326,12 +409,15 @@ public final class InsightsPanel extends JPanel {
         JButton loadWorkspace = findButton(buttons, "Load workspace");
         JButton saveSession = findButton(buttons, "Save session");
         JButton loadSession = findButton(buttons, "Load session");
+        JButton assessRisk = findButton(buttons, "Assess risk");
+        JButton analyzeCoChange = findButton(buttons, "Analyze co-change");
 
         UiTheme.primary(cherryPickButton);
         UiTheme.primary(saveReport);
         UiTheme.primary(sync);
         UiTheme.primary(saveWorkspace);
         UiTheme.primary(saveSession);
+        UiTheme.primary(assessRisk);
         UiTheme.secondary(useLast);
         UiTheme.secondary(viewReport);
         UiTheme.secondary(refreshReports);
@@ -339,6 +425,7 @@ public final class InsightsPanel extends JPanel {
         UiTheme.secondary(chooseSession);
         UiTheme.secondary(loadWorkspace);
         UiTheme.secondary(loadSession);
+        UiTheme.secondary(analyzeCoChange);
 
         useLast.addActionListener(event -> {
             reportContentArea.setText(service.lastAnalysisReport());
@@ -348,6 +435,9 @@ public final class InsightsPanel extends JPanel {
         viewReport.addActionListener(event -> viewReport());
         refreshReports.addActionListener(event -> tasks.run("Loading reports...", this::refreshReports));
         sync.addActionListener(event -> tasks.run("Synchronising repository...", service::synchronizeDatabase));
+
+        assessRisk.addActionListener(event -> assessRisk());
+        analyzeCoChange.addActionListener(event -> analyzeCoChange());
 
         chooseWorkspace.addActionListener(event -> choosePath(workspacePathField, true));
         chooseSession.addActionListener(event -> choosePath(sessionPathField, true));
@@ -502,6 +592,196 @@ public final class InsightsPanel extends JPanel {
                 + "File: " + snapshot.selectedFile() + "\n";
     }
 
+    private void assessRisk() {
+        String base = selectedCombo(riskBaseCombo);
+        String compare = selectedCombo(riskCompareCombo);
+        if (base.isBlank() || compare.isBlank()) {
+            messageLabel.setText("Select two branches first");
+            return;
+        }
+        if (base.equals(compare)) {
+            messageLabel.setText("Select two different branches");
+            return;
+        }
+        actionTasks.run("Assessing merge risk...", () -> {
+            RiskReport report = service.assessMergeRisk(base, compare);
+            String text = formatRisk(report);
+            SwingUtilities.invokeLater(() -> {
+                riskGaugePanel.setReport(report);
+                riskSummaryArea.setText(text);
+                riskSummaryArea.setCaretPosition(0);
+                service.setLastAnalysisReport(text);
+                messageLabel.setText("Risk: " + report.riskLevel());
+            });
+        });
+    }
+
+    private void analyzeCoChange() {
+        String file = selectedCombo(coChangeFileCombo);
+        if (file.isBlank()) {
+            messageLabel.setText("Enter a file first");
+            return;
+        }
+        actionTasks.run("Analyzing co-change...", () -> {
+            CoChangeResult result = service.coChanges(file, 10);
+            String text = formatCoChange(result);
+            SwingUtilities.invokeLater(() -> {
+                coChangeNetworkPanel.setResult(result);
+                service.setLastAnalysisReport(text);
+                messageLabel.setText("Co-change: " + result.relatedFiles().size() + " related file(s)");
+            });
+        });
+    }
+
+    private String formatRisk(RiskReport report) {
+        String reviewFiles = report.reviewFiles().isEmpty()
+                ? "(none)" : String.join(", ", report.reviewFiles());
+        return "Base: " + report.base() + "\n"
+                + "Compare: " + report.compare() + "\n"
+                + "Common ancestor: " + report.commonAncestor() + "\n"
+                + "Overlapping files: " + report.overlappingFiles().size() + "\n"
+                + "Potential conflicts: " + report.potentialConflicts().size() + "\n"
+                + "Review files: " + reviewFiles + "\n\n"
+                + report.rationale();
+    }
+
+    private String formatCoChange(CoChangeResult result) {
+        StringBuilder text = new StringBuilder();
+        text.append("Co-change analysis\n");
+        text.append("Selected file: ").append(result.selectedFile()).append('\n');
+        text.append("Commits analyzed: ").append(result.commitsAnalyzed()).append('\n');
+        text.append("Related files: ").append(result.relatedFiles().size()).append("\n\n");
+        text.append("Related file\tTimes changed together\n");
+        for (FileRelation relation : result.relatedFiles()) {
+            text.append(relation.file()).append('\t').append(relation.coChangeCount()).append('\n');
+        }
+        return text.toString();
+    }
+
+    private String graphTooltip(MouseEvent event) {
+        int row = graphTable.rowAtPoint(event.getPoint());
+        if (row < 0 || row >= graphRows.size()) {
+            return null;
+        }
+        GraphRow graphRow = graphRows.get(row);
+        String branches = graphRow.branchNames().isEmpty()
+                ? "none" : String.join(", ", graphRow.branchNames());
+        return "<html><b>" + escapeHtml(graphRow.commit().shortId()) + "</b> "
+                + escapeHtml(graphRow.commit().message())
+                + "<br>" + escapeHtml(graphRow.commit().author())
+                + " &middot; " + DATE_FORMAT.format(graphRow.commit().committedAt())
+                + "<br>Branches: " + escapeHtml(branches)
+                + (graphRow.merge() ? " &middot; merge" : "")
+                + "</html>";
+    }
+
+    private void refreshGraphLegend(List<Branch> branches) {
+        graphLegend.removeAll();
+        graphLegend.add(new JLabel("Lanes:"));
+        if (branches.isEmpty()) {
+            graphLegend.add(new JLabel("(none)"));
+        } else {
+            for (Branch branch : branches) {
+                JLabel chip = new JLabel(branch.name() + (branch.current() ? "  (HEAD)" : ""));
+                chip.setIcon(UiTheme.dot(graphRenderer.colorForBranch(branch.name())));
+                chip.setFont(chip.getFont().deriveFont(branch.current() ? Font.BOLD : Font.PLAIN, 11f));
+                graphLegend.add(chip);
+            }
+        }
+        graphLegend.revalidate();
+        graphLegend.repaint();
+    }
+
+    private void refreshAnalysis() {
+        String previousBase = selectedCombo(riskBaseCombo);
+        String previousCompare = selectedCombo(riskCompareCombo);
+        String previousFile = selectedCombo(coChangeFileCombo);
+
+        List<Branch> branches = service.branches();
+        String current = branches.stream()
+                .filter(Branch::current)
+                .map(Branch::name)
+                .findFirst()
+                .orElse("");
+
+        riskBaseModel.removeAllElements();
+        riskCompareModel.removeAllElements();
+        branches.stream()
+                .map(Branch::name)
+                .sorted()
+                .forEach(name -> {
+                    riskBaseModel.addElement(name);
+                    riskCompareModel.addElement(name);
+                });
+
+        String base = contains(riskBaseModel, previousBase)
+                ? previousBase
+                : (contains(riskBaseModel, "main") ? "main"
+                : (riskBaseModel.getSize() > 0 ? riskBaseModel.getElementAt(0) : ""));
+        String compare = contains(riskCompareModel, previousCompare)
+                ? previousCompare
+                : (!current.isBlank() && !current.equals(base) ? current
+                : firstOther(riskCompareModel, base));
+        riskBaseCombo.setSelectedItem(base);
+        riskCompareCombo.setSelectedItem(compare);
+
+        coChangeFileModel.removeAllElements();
+        try {
+            for (String file : service.knownFiles()) {
+                coChangeFileModel.addElement(file);
+            }
+        } catch (RuntimeException ignored) {
+            // Keep the editable field usable even if file discovery fails.
+        }
+        if (!previousFile.isBlank()) {
+            coChangeFileCombo.setSelectedItem(previousFile);
+        } else if (contains(coChangeFileModel, "README.md")) {
+            coChangeFileCombo.setSelectedItem("README.md");
+        } else if (coChangeFileModel.getSize() > 0) {
+            coChangeFileCombo.setSelectedIndex(0);
+        }
+
+        riskGaugePanel.clear();
+        coChangeNetworkPanel.clear();
+        riskSummaryArea.setText("");
+        assessRiskButton.setEnabled(!branches.isEmpty());
+        analyzeCoChangeButton.setEnabled(coChangeFileModel.getSize() > 0);
+    }
+
+    private static boolean contains(DefaultComboBoxModel<String> model, String value) {
+        if (value == null || value.isBlank()) {
+            return false;
+        }
+        for (int i = 0; i < model.getSize(); i++) {
+            if (value.equals(model.getElementAt(i))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String firstOther(DefaultComboBoxModel<String> model, String excluded) {
+        for (int i = 0; i < model.getSize(); i++) {
+            String candidate = model.getElementAt(i);
+            if (!candidate.equals(excluded)) {
+                return candidate;
+            }
+        }
+        return excluded;
+    }
+
+    private static String selectedCombo(JComboBox<String> combo) {
+        Object item = combo.isEditable() ? combo.getEditor().getItem() : combo.getSelectedItem();
+        return item == null ? "" : item.toString().trim();
+    }
+
+    private static String escapeHtml(String text) {
+        return text == null ? "" : text
+                .replace("&", "&amp;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;");
+    }
+
     private GraphRow selectedGraphRow() {
         int row = graphTable.getSelectedRow();
         return row < 0 || row >= graphRows.size() ? null : graphRows.get(row);
@@ -545,6 +825,7 @@ public final class InsightsPanel extends JPanel {
         }
         refreshGraph();
         refreshDashboard();
+        refreshAnalysis();
         refreshReports();
         setBusy(false);
         messageLabel.setText("Insights ready");
@@ -553,11 +834,22 @@ public final class InsightsPanel extends JPanel {
     private void clearAll() {
         graphModel.setRowCount(0);
         graphRows = List.of();
-        graphRenderer.setRows(graphRows);
+        graphRenderer.setRows(graphRows, "");
+        graphLegend.removeAll();
+        graphLegend.add(new JLabel("No repository open"));
+        graphLegend.revalidate();
+        graphLegend.repaint();
         commitDetailArea.setText("");
         reportModel.setRowCount(0);
         frequentFilesModel.setRowCount(0);
+        heatmapPanel.setCommits(List.of());
         chartContainer.removeAll();
+        riskBaseModel.removeAllElements();
+        riskCompareModel.removeAllElements();
+        coChangeFileModel.removeAllElements();
+        riskGaugePanel.clear();
+        coChangeNetworkPanel.clear();
+        riskSummaryArea.setText("");
         totalCommitsLabel.setText("-");
         totalBranchesLabel.setText("-");
         activeBranchesLabel.setText("-");
@@ -568,19 +860,31 @@ public final class InsightsPanel extends JPanel {
 
     private void refreshGraph() {
         CommitGraph graph = service.commitGraph(300);
+        List<Branch> branches = service.branches();
+        String currentBranch = branches.stream()
+                .filter(Branch::current)
+                .map(Branch::name)
+                .findFirst()
+                .orElse("");
         graphRows = graph.rows();
-        graphRenderer.setRows(graphRows);
+        graphRenderer.setRows(graphRows, currentBranch);
+        refreshGraphLegend(branches);
         graphModel.setRowCount(0);
         for (GraphRow row : graphRows) {
+            String branchNames = String.join(", ", row.branchNames());
+            if (!currentBranch.isBlank() && row.branchNames().contains(currentBranch)) {
+                branchNames = branchNames + "  [HEAD]";
+            }
             graphModel.addRow(new Object[]{
                     "",
                     row.commit().shortId(),
                     row.commit().message(),
                     row.commit().author(),
                     DATE_FORMAT.format(row.commit().committedAt()),
-                    String.join(", ", row.branchNames())
+                    branchNames
             });
         }
+        graphTable.getColumnModel().getColumn(0).setPreferredWidth(graphRenderer.preferredWidth());
         if (!graphRows.isEmpty()) {
             graphTable.setRowSelectionInterval(0, 0);
         }
@@ -600,8 +904,32 @@ public final class InsightsPanel extends JPanel {
         }
 
         chartContainer.removeAll();
-        chartContainer.add(chartPanel("Commits by month", "Commits", monthlyDataset(analytics.monthlyActivity())));
-        chartContainer.add(chartPanel("Commits by contributor", "Commits", contributorDataset(analytics.contributors())));
+        GridBagConstraints chartConstraints = new GridBagConstraints();
+        chartConstraints.insets = new Insets(4, 4, 4, 4);
+        chartConstraints.fill = GridBagConstraints.BOTH;
+        chartConstraints.weightx = 0.5;
+        chartConstraints.weighty = 0.55;
+        chartConstraints.gridx = 0;
+        chartConstraints.gridy = 0;
+        chartContainer.add(
+                chartPanel("Commits by month", "Commits", monthlyDataset(analytics.monthlyActivity())),
+                chartConstraints);
+        chartConstraints.gridx = 1;
+        chartContainer.add(
+                chartPanel("Commits by contributor", "Commits", contributorDataset(analytics.contributors())),
+                chartConstraints);
+
+        JPanel heatmapCard = new JPanel(new BorderLayout());
+        heatmapCard.setBorder(UiTheme.titledBorder("Commit activity (last 12 weeks)"));
+        heatmapCard.add(heatmapPanel, BorderLayout.CENTER);
+        chartConstraints.gridx = 0;
+        chartConstraints.gridy = 1;
+        chartConstraints.gridwidth = 2;
+        chartConstraints.weightx = 1.0;
+        chartConstraints.weighty = 0.45;
+        chartContainer.add(heatmapCard, chartConstraints);
+
+        heatmapPanel.setCommits(graphRows.stream().map(GraphRow::commit).toList());
         chartContainer.revalidate();
         chartContainer.repaint();
     }
@@ -657,6 +985,8 @@ public final class InsightsPanel extends JPanel {
 
     private void setBusy(boolean busy) {
         cherryPickButton.setEnabled(!busy && selectedGraphRow() != null);
+        assessRiskButton.setEnabled(!busy && riskBaseModel.getSize() > 0);
+        analyzeCoChangeButton.setEnabled(!busy && coChangeFileModel.getSize() > 0);
     }
 
     private static JLabel valueLabel() {
@@ -666,11 +996,40 @@ public final class InsightsPanel extends JPanel {
     private static final class GraphRenderer extends JPanel implements TableCellRenderer {
 
         private static final int LANE_WIDTH = 22;
-        private List<GraphRow> rows = List.of();
-        private int currentRow;
+        private static final Color[] LANE_COLORS = {
+                UiTheme.TEAL, UiTheme.BLUE, UiTheme.PURPLE, UiTheme.GREEN, UiTheme.RED, UiTheme.NAVY
+        };
 
-        private void setRows(List<GraphRow> rows) {
+        private List<GraphRow> rows = List.of();
+        private String currentBranch = "";
+        private int currentRow;
+        private int maxLane;
+
+        private void setRows(List<GraphRow> rows, String currentBranch) {
             this.rows = rows;
+            this.currentBranch = currentBranch;
+            maxLane = rows.stream().mapToInt(GraphRow::lane).max().orElse(0);
+        }
+
+        private int preferredWidth() {
+            return Math.max(90, 28 + (maxLane + 2) * LANE_WIDTH);
+        }
+
+        private Color colorForBranch(String branchName) {
+            for (GraphRow row : rows) {
+                if (row.branchNames().contains(branchName)) {
+                    return colorForLane(row.lane());
+                }
+            }
+            return UiTheme.MUTED;
+        }
+
+        private static Color colorForLane(int lane) {
+            return LANE_COLORS[Math.floorMod(lane, LANE_COLORS.length)];
+        }
+
+        private static Color withAlpha(Color color, int alpha) {
+            return new Color(color.getRed(), color.getGreen(), color.getBlue(), alpha);
         }
 
         @Override
@@ -687,12 +1046,12 @@ public final class InsightsPanel extends JPanel {
 
         @Override
         public Dimension getPreferredSize() {
-            return new Dimension(LANE_WIDTH * 4, 24);
+            return new Dimension(preferredWidth(), 24);
         }
 
         @Override
-        protected void paintComponent(Graphics g) {
-            super.paintComponent(g);
+        protected void paintComponent(Graphics graphics) {
+            super.paintComponent(graphics);
             if (currentRow < 0 || currentRow >= rows.size()) {
                 return;
             }
@@ -700,24 +1059,36 @@ public final class InsightsPanel extends JPanel {
             int height = getHeight();
             int centerY = height / 2;
 
-            g.setColor(UiTheme.BORDER);
+            Graphics2D g = (Graphics2D) graphics.create();
+            g.setRenderingHint(
+                    java.awt.RenderingHints.KEY_ANTIALIASING,
+                    java.awt.RenderingHints.VALUE_ANTIALIAS_ON);
+
             for (GraphRow row : rows) {
                 int x = laneX(row.lane());
+                g.setColor(withAlpha(colorForLane(row.lane()), 95));
                 g.drawLine(x, 0, x, height);
             }
 
-            g.setColor(UiTheme.BLUE);
             for (int parentLane : current.parentLanes()) {
                 if (parentLane != current.lane()) {
+                    g.setColor(withAlpha(colorForLane(parentLane), 190));
                     g.drawLine(laneX(current.lane()), centerY, laneX(parentLane), height);
                 }
             }
 
             int x = laneX(current.lane());
-            g.setColor(current.merge() ? UiTheme.AMBER : UiTheme.TEAL);
+            g.setColor(current.merge() ? UiTheme.AMBER : colorForLane(current.lane()));
             g.fillOval(x - 6, centerY - 6, 12, 12);
             g.setColor(Color.WHITE);
             g.drawOval(x - 6, centerY - 6, 12, 12);
+
+            if (!currentBranch.isBlank() && current.branchNames().contains(currentBranch)) {
+                g.setColor(UiTheme.NAVY);
+                g.setStroke(new BasicStroke(2f));
+                g.drawOval(x - 9, centerY - 9, 18, 18);
+            }
+            g.dispose();
         }
 
         private int laneX(int lane) {
